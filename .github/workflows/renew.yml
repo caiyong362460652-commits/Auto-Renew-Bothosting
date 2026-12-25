@@ -2,7 +2,7 @@ name: Auto Renew Bot-hosting
 
 on:
   schedule:
-    - cron: '00 22 */2 * *' # 每天UTC 1点 (北京时间9点, 一般都会推迟),自行根据服务到期时间调整
+    - cron: '0 4 * * *' # 每天 UTC 04:00 = 北京时间 12:00；免费版续期后有效期 4 天、两次续期冷却 24 小时，每天跑一次可多次重试
   workflow_dispatch:
 
 jobs:
