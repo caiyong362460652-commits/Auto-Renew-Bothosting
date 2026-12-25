@@ -79,3 +79,17 @@ jobs:
               gh run delete $run_id || true
             fi
           done
+
+      - name: 📣 失败时发送 Telegram 通知
+        if: failure()
+        shell: bash
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ]; then
+            echo "TG 未配置，跳过失败通知"; exit 0
+          fi
+          NOW=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')
+          TEXT="❌ Bot-hosting 自动续期工作流失败%0A时间: ${NOW} (北京时间)%0A记录: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -s -m 20 -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" -d chat_id="${TG_CHAT_ID}" -d "text=${TEXT}" || echo "TG 发送失败"
