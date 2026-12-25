@@ -946,13 +946,10 @@ def main():
             if countdown_text:
                 friendly = format_countdown(countdown_text)
                 print(f"⏳ 未到续期时间，倒计时: {countdown_text} ({friendly})")
-                send_telegram_message(
-                    format_notification(
-                        "⏳ 未到续期时间",
-                        extra=f"⏱️ 可续期时间: {friendly}后",
-                        expiry_date=current_expiry or "（未获取到）"
-                    )
-                )
+                # 免费版：续期后有效期 4 天，两次续期之间冷却 24 小时。
+                # 定时任务每天跑一次，偶尔踩在冷却期里属正常，不再发 TG 打扰；
+                # 真正的续期成功 / 失败仍会照常推送。
+                print("ℹ️ 处于 24 小时续期冷却中，本次跳过（不发 TG 通知）")
             else:
                 print("ℹ️ 未找到续期按钮或倒计时，状态未知")
                 send_telegram_message(
