@@ -1098,21 +1098,40 @@ if (!window.__reqlogWrapped) {
 return true;
 """, False)
 
+            DIALOG_RENEW_CLICK_JS = """
+var dlg = document.querySelector('div[role="dialog"]');
+if (!dlg) return 'no-dialog';
+var bs = dlg.querySelectorAll('button');
+for (var i = 0; i < bs.length; i++) {
+    var t = (bs[i].textContent || '').trim();
+    if (/^(Renew for \\d+ days?|续期\\s*\\d+\\s*天)$/.test(t)) {
+        if (bs[i].disabled) return 'disabled';
+        bs[i].click();
+        return 'clicked';
+    }
+}
+return 'no-button';
+"""
             modal_button_clicked = False
             for attempt in range(1, 4):
                 if not (btn_info.get("found") and btn_info.get("disabled") is False):
                     break
+                res = ""
                 try:
-                    drv = getattr(sb, "driver", sb)
-                    if hasattr(drv, "uc_gui_click_x_y"):
-                        drv.uc_gui_click_x_y(btn_info["cx"], btn_info["cy"])
-                    else:
-                        sb.click('div[role="dialog"] button.btn-primary', timeout=5)
-                    modal_button_clicked = True
-                    print(f"✅ 已点击续期按钮 (第 {attempt} 次, 文本={btn_info.get('text')}, "
-                          f"坐标={btn_info.get('cx')},{btn_info.get('cy')})")
+                    res = js(sb, DIALOG_RENEW_CLICK_JS, "")
                 except Exception as e:
-                    print(f"续期按钮点击失败(第 {attempt} 次): {e}")
+                    print(f"JS 点击续期按钮异常(第 {attempt} 次): {e}")
+                if res == "clicked":
+                    modal_button_clicked = True
+                    print(f"✅ 已通过 JS 点击续期按钮 (第 {attempt} 次, 文本={btn_info.get('text')})")
+                else:
+                    print(f"⚠️ JS 点击未生效 (第 {attempt} 次, 返回={res}), 改用 WebDriver 点击")
+                    try:
+                        sb.click('div[role="dialog"] button.btn-primary', timeout=5)
+                        modal_button_clicked = True
+                        print(f"✅ 已通过 WebDriver 点击续期按钮 (第 {attempt} 次)")
+                    except Exception as e:
+                        print(f"续期按钮 WebDriver 点击失败(第 {attempt} 次): {e}")
                 sb.sleep(3)
                 # 诊断: 点击后的页面状态 (弹窗文本 / toast / 网络响应 / 截图)
                 if attempt == 1:
@@ -1142,6 +1161,15 @@ return {dlg: dlg ? (dlg.innerText || '').slice(0, 700) : '', toasts: toasts.slic
                     break
                 print("⚠️ 续期弹窗仍在, 再试一次...")
                 btn_info = still
+                # 若弹窗还在且按钮被重新禁用 (验证 token 被消费/重置), 重新过一次验证再试
+                if still.get("found") and still.get("disabled") and attempt < 3:
+                    print("🔁 续期按钮被重新禁用, 重新处理 Turnstile 验证...")
+                    if handle_turnstile(sb, timeout=60, tag="Turnstile(续期)"):
+                        try:
+                            btn_info = js(sb, DIALOG_RENEW_JS, {}) or {}
+                        except Exception:
+                            btn_info = {}
+                        print(f"🔎 重新验证后按钮状态: {btn_info}")
 
             print("⏳ 等待新的过期时间...")
             new_expiry = ""
