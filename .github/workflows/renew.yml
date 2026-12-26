@@ -54,6 +54,7 @@ jobs:
             turnstile_debug.png
             turnstile_after.png
             turnstile_failed.png
+            renew_after_click.png
           if-no-files-found: ignore
 
       - name: 🧽 清理进程和临时文件
