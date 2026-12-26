@@ -1148,6 +1148,13 @@ for (var i = 0; i < els.length; i++) { var t = (els[i].innerText || '').trim(); 
 return {dlg: dlg ? (dlg.innerText || '').slice(0, 700) : '', toasts: toasts.slice(0, 6), reqlog: (window.__reqlog || []).slice(-6), url: location.href, bodyTail: (document.body.innerText || '').slice(-400)};
 """, {}) or {}
                     print(f"🧪 点击后诊断(第 {attempt} 次): {str(diag)[:2000]}")
+                    # 站点明确拒绝自动续期: 403 {"error":"Automatic renewals are not allowed. Renew from your own browser.","code":"RENEW_AUTOMATED"}
+                    if "RENEW_AUTOMATED" in str(diag):
+                        print("❌ 站点拒绝自动续期 (403 RENEW_AUTOMATED): Automatic renewals are not allowed. Renew from your own browser.")
+                        send_telegram_message(format_notification(
+                            "❌ 自动续期被站点拒绝，请手动续期",
+                            error="Bot-Hosting 已禁止脚本续期 (403 RENEW_AUTOMATED)。请用浏览器打开 https://bot-hosting.net/dash/billings 点击 Renew free plan 并完成人机验证（每次续期 +4 天）。"))
+                        return
                 except Exception as e:
                     print(f"🧪 点击后诊断失败: {e}")
                 # 弹窗消失 = 点击已生效
