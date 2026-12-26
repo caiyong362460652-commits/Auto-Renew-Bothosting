@@ -273,29 +273,43 @@ def apply_timezone(sb, tz="Asia/Tokyo") -> None:
 
 
 # 广告插页 (google_vignette) 检测/关闭: 点击续期按钮后偶尔弹出, 顶部有 "Close"
-# 注意: 取面积最小的 "Close" 元素 (父容器 textContent 也是 Close, 点父容器无效)
+# 注意: 效果续期弹窗自身 (div[role="dialog"]) 右上角也有个 Close, 绝不能点,
+# 否则会把续期弹窗和里面的 Turnstile 一起关掉.
 _AD_VIGNETTE_FIND_JS = """
 function findCloseBtn() {
     var best = null, bestArea = 1e12;
     var els = document.querySelectorAll('div, span, button, a, [role="button"]');
     for (var i = 0; i < els.length; i++) {
         var e = els[i];
-        if ((e.textContent || '').trim() === 'Close') {
-            var r = e.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0 && r.top < 120) {
-                var area = r.width * r.height;
-                if (area < bestArea) { bestArea = area; best = e; }
-            }
+        if ((e.textContent || '').trim() !== 'Close') continue;
+        try { if (e.closest('[role="dialog"]')) continue; } catch (err) {}
+        var r = e.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.top < 120) {
+            var area = r.width * r.height;
+            if (area < bestArea) { bestArea = area; best = e; }
         }
     }
     return best;
 }
 """
 
-AD_VIGNETTE_DETECT_JS = _AD_VIGNETTE_FIND_JS + """
-var href = location.href || '';
-if (href.indexOf('google_vignette') >= 0) return true;
-return findCloseBtn() !== null;
+# 返回遮挡物描述; 空字符串表示没有遮挡.
+# 只用两种可靠信号: 1) 不在角色对话框里的顶部 Close 按钮; 2) 铺满视口的非 Turnstile iframe
+AD_VIGNETTE_INFO_JS = _AD_VIGNETTE_FIND_JS + """
+var closeBtn = findCloseBtn();
+if (closeBtn) return 'close-button';
+var ifr = document.querySelectorAll('iframe');
+for (var i = 0; i < ifr.length; i++) {
+    var el = ifr[i];
+    var s = (el.src || '');
+    if (s.indexOf('challenges.cloudflare.com') >= 0) continue;
+    try { if (el.closest('[role="dialog"]')) continue; } catch (err) {}
+    var r = el.getBoundingClientRect();
+    if (r.width >= window.innerWidth * 0.6 && r.height >= window.innerHeight * 0.6) {
+        return 'big-ad-iframe ' + s.slice(0, 90) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
+    }
+}
+return '';
 """
 
 AD_VIGNETTE_CLOSE_JS = _AD_VIGNETTE_FIND_JS + """
@@ -305,32 +319,18 @@ return false;
 """
 
 
-# 广告插页 iframe 通常跨域 (googleads), 顶层 JS 看不到里面的 Close/Done;
-# 用大尺寸覆盖视口的 iframe 判断插页是否还在
-AD_VIGNETTE_BIG_IFRAME_JS = """
-var ifr = document.querySelectorAll('iframe');
-for (var i = 0; i < ifr.length; i++) {
-    var s = (ifr[i].src || '');
-    if (s.indexOf('challenges.cloudflare.com') >= 0) continue;
-    var r = ifr[i].getBoundingClientRect();
-    if (r.width >= window.innerWidth * 0.6 && r.height >= window.innerHeight * 0.6) return true;
-}
-return false;
-"""
+def ad_vignette_info(sb) -> str:
+    """返回当前遮挡页面的广告/问卷弹窗描述; 空字符串表示没有."""
+    try:
+        info = js(sb, AD_VIGNETTE_INFO_JS, "")
+        return info if isinstance(info, str) else ""
+    except Exception:
+        return ""
 
 
 def is_ad_vignette(sb) -> bool:
-    # 注意: 不用 URL 里的 #google_vignette 判断 (关闭后 hash 可能残留),
-    # 以页面实际可见的 Close 元素或大尺寸广告 iframe 为准
-    try:
-        if js(sb, AD_VIGNETTE_DETECT_JS, False):
-            return True
-    except Exception:
-        pass
-    try:
-        return bool(js(sb, AD_VIGNETTE_BIG_IFRAME_JS, False))
-    except Exception:
-        return False
+    # 注意: 不用 URL 里的 #google_vignette 判断 (关闭后 hash 可能残留)
+    return bool(ad_vignette_info(sb))
 
 
 def _close_ad_in_iframes(sb) -> bool:
@@ -349,6 +349,13 @@ def _close_ad_in_iframes(sb) -> bool:
         '//*[normalize-space(.)="No thanks"]',
     ]
     for f in frames:
+        # 只处理广告/问卷 iframe, 绝不碰 Turnstile 或页面自己的 iframe
+        try:
+            src = (f.get_attribute("src") or "").lower()
+        except Exception:
+            src = ""
+        if not any(k in src for k in ("doubleclick", "googlesyndication", "googleadservices", "adservice")):
+            continue
         try:
             driver.switch_to.frame(f)
         except Exception:
@@ -412,6 +419,7 @@ var removed = 0;
 for (var i = 0; i < ifr.length; i++) {
     var s = (ifr[i].src || '');
     if (s.indexOf('challenges.cloudflare.com') >= 0) continue;
+    try { if (ifr[i].closest('[role="dialog"]')) continue; } catch (e) {}
     var r = ifr[i].getBoundingClientRect();
     if (r.width >= window.innerWidth * 0.5 && r.height >= window.innerHeight * 0.5) {
         ifr[i].remove();
@@ -431,56 +439,44 @@ return removed;
 def dismiss_blocking_popup(sb, tag="") -> bool:
     """检测并关闭遮挡页面的广告/问卷弹窗 (如 Google Ads 的
     'Answer questions to support great content' 调查弹窗)。
+    绝不触碰续期弹窗自身 (role=dialog) 和 Turnstile。
     返回 True 表示检测到过弹窗(无论是否完全关闭)。"""
-    try:
-        if not is_ad_vignette(sb):
-            return False
-    except Exception:
+    info = ad_vignette_info(sb)
+    if not info:
         return False
     suffix = f" ({tag})" if tag else ""
-    print(f"🖼️ 检测到弹窗/广告遮挡{suffix}, 尝试关闭...")
+    print(f"🖼️ 检测到广告/问卷遮挡{suffix}: {info}, 尝试关闭...")
+    # 1) 顶层 Close 按钮 (google_vignette 插页)
     try:
-        close_ad_vignette(sb)
+        js(sb, AD_VIGNETTE_CLOSE_JS, False)
     except Exception:
         pass
-    time.sleep(1.2)
-    try:
-        still = is_ad_vignette(sb)
-    except Exception:
-        still = False
-    if not still:
-        print("✅ 遮挡弹窗已关闭")
+    time.sleep(0.8)
+    if not ad_vignette_info(sb):
+        print("✅ 遮挡已关闭")
         return True
-    # 关不掉就直接移除铺满视口的广告 iframe
+    # 2) 直接移除铺满视口的广告/问卷 iframe (跨域 iframe 也能从顶层移除)
     try:
         removed = js(sb, BIG_AD_IFRAME_REMOVE_JS, 0)
         if removed:
             print(f"🧹 已强制移除 {removed} 个遮挡 iframe")
     except Exception:
         pass
-    time.sleep(1.0)
-    try:
-        still = is_ad_vignette(sb)
-    except Exception:
-        still = False
-    if not still:
-        print("✅ 遮挡弹窗已移除")
+    time.sleep(0.8)
+    if not ad_vignette_info(sb):
+        print("✅ 遮挡已移除")
         return True
-    # 最后尝试 ESC
+    # 3) 切进广告 iframe 点 Close / Done
     try:
-        from selenium.webdriver.common.keys import Keys
-        driver = getattr(sb, "driver", sb)
-        driver.find_element("tag name", "body").send_keys(Keys.ESCAPE)
+        _close_ad_in_iframes(sb)
     except Exception:
         pass
     time.sleep(0.8)
-    try:
-        if not is_ad_vignette(sb):
-            print("✅ 遮挡弹窗已通过 ESC 关闭")
-            return True
-    except Exception:
-        pass
-    print("⚠️ 遮挡弹窗仍未完全关闭, 下一轮继续处理")
+    still = ad_vignette_info(sb)
+    if not still:
+        print("✅ 遮挡已关闭")
+        return True
+    print(f"⚠️ 遮挡仍在: {still}")
     return True
 
 
@@ -927,10 +923,9 @@ def main():
             for _ in range(3):
                 if not is_ad_vignette(sb):
                     break
-                print("🖼️ 检测到广告插页 (google_vignette), 尝试点击 Close 关闭...")
-                clicked_close = close_ad_vignette(sb)
-                sb.sleep(2)
-                if clicked_close and not is_ad_vignette(sb):
+                dismiss_blocking_popup(sb, tag="续期弹窗")
+                sb.sleep(1)
+                if not is_ad_vignette(sb):
                     print("✅ 广告插页已关闭")
                     break
                 print("🔄 关闭失败, 刷新页面并重新点击续期按钮...")
