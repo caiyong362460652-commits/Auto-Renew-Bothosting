@@ -334,43 +334,60 @@ def is_ad_vignette(sb) -> bool:
 
 
 def _close_ad_in_iframes(sb) -> bool:
-    """切进广告 iframe 里点 Close / Done (跨域 iframe 只能用 WebDriver 切帧)。"""
+    """切进广告/问卷 iframe 里点 Close / Done (跨域 iframe 只能用 WebDriver 切帧)。"""
+    driver = getattr(sb, "driver", sb)
     try:
-        frames = sb.find_elements("iframe")
+        frames = driver.find_elements("tag name", "iframe")
     except Exception:
         return False
     xpaths = [
         '//*[normalize-space(.)="Close"]',
         '//*[@aria-label="Close"]',
+        '//*[contains(@aria-label, "Close")]',
         '//*[normalize-space(.)="Done"]',
+        '//*[normalize-space(.)="Skip"]',
+        '//*[normalize-space(.)="No thanks"]',
     ]
     for f in frames:
         try:
-            sb.switch_to_frame(f)
+            driver.switch_to.frame(f)
         except Exception:
             try:
-                sb.switch_to_default_content()
+                driver.switch_to.default_content()
             except Exception:
                 pass
             continue
         clicked = False
         for xp in xpaths:
             try:
-                els = sb.find_elements(xp, by="xpath")
+                els = driver.find_elements("xpath", xp)
             except Exception:
                 els = []
+            cands = []
             for el in els:
                 try:
                     if el.is_displayed():
-                        el.click()
-                        clicked = True
-                        break
+                        r = el.rect
+                        cands.append((r.get("width", 0) * r.get("height", 0), el))
                 except Exception:
                     pass
+            cands.sort(key=lambda t: t[0])  # 取面积最小的叶子元素, 点父容器无效
+            for _, el in cands:
+                try:
+                    el.click()
+                    clicked = True
+                    break
+                except Exception:
+                    try:
+                        driver.execute_script("arguments[0].click();", el)
+                        clicked = True
+                        break
+                    except Exception:
+                        pass
             if clicked:
                 break
         try:
-            sb.switch_to_default_content()
+            driver.switch_to.default_content()
         except Exception:
             pass
         if clicked:
@@ -385,6 +402,86 @@ def close_ad_vignette(sb) -> bool:
     except Exception:
         pass
     return _close_ad_in_iframes(sb)
+
+
+# 兜底: 直接移除铺满视口的广告/问卷 iframe。
+# 顶层文档可以移除跨域 iframe 节点, 不受同源限制; Turnstile 自身 iframe 不动。
+BIG_AD_IFRAME_REMOVE_JS = """
+var ifr = document.querySelectorAll('iframe');
+var removed = 0;
+for (var i = 0; i < ifr.length; i++) {
+    var s = (ifr[i].src || '');
+    if (s.indexOf('challenges.cloudflare.com') >= 0) continue;
+    var r = ifr[i].getBoundingClientRect();
+    if (r.width >= window.innerWidth * 0.5 && r.height >= window.innerHeight * 0.5) {
+        ifr[i].remove();
+        removed++;
+    }
+}
+if (removed) {
+    try {
+        document.documentElement.style.overflow = '';
+        document.body.style.overflow = '';
+    } catch (e) {}
+}
+return removed;
+"""
+
+
+def dismiss_blocking_popup(sb, tag="") -> bool:
+    """检测并关闭遮挡页面的广告/问卷弹窗 (如 Google Ads 的
+    'Answer questions to support great content' 调查弹窗)。
+    返回 True 表示检测到过弹窗(无论是否完全关闭)。"""
+    try:
+        if not is_ad_vignette(sb):
+            return False
+    except Exception:
+        return False
+    suffix = f" ({tag})" if tag else ""
+    print(f"🖼️ 检测到弹窗/广告遮挡{suffix}, 尝试关闭...")
+    try:
+        close_ad_vignette(sb)
+    except Exception:
+        pass
+    time.sleep(1.2)
+    try:
+        still = is_ad_vignette(sb)
+    except Exception:
+        still = False
+    if not still:
+        print("✅ 遮挡弹窗已关闭")
+        return True
+    # 关不掉就直接移除铺满视口的广告 iframe
+    try:
+        removed = js(sb, BIG_AD_IFRAME_REMOVE_JS, 0)
+        if removed:
+            print(f"🧹 已强制移除 {removed} 个遮挡 iframe")
+    except Exception:
+        pass
+    time.sleep(1.0)
+    try:
+        still = is_ad_vignette(sb)
+    except Exception:
+        still = False
+    if not still:
+        print("✅ 遮挡弹窗已移除")
+        return True
+    # 最后尝试 ESC
+    try:
+        from selenium.webdriver.common.keys import Keys
+        driver = getattr(sb, "driver", sb)
+        driver.find_element("tag name", "body").send_keys(Keys.ESCAPE)
+    except Exception:
+        pass
+    time.sleep(0.8)
+    try:
+        if not is_ad_vignette(sb):
+            print("✅ 遮挡弹窗已通过 ESC 关闭")
+            return True
+    except Exception:
+        pass
+    print("⚠️ 遮挡弹窗仍未完全关闭, 下一轮继续处理")
+    return True
 
 
 def wait_turnstile_present(sb, timeout=12, interval=1.0) -> bool:
@@ -561,6 +658,11 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
         if turnstile_token(sb):
             print(f"✅ {tag}已通过(已获取 token)")
             return True
+        # 每轮先检查是否有广告/问卷弹窗盖在 Turnstile 上 (会在点击后被遮住导致永远点不到)
+        try:
+            dismiss_blocking_popup(sb, tag=tag)
+        except Exception:
+            pass
         if time.time() >= next_click:
             clicks += 1
             apply_timezone(sb)  # 时区覆盖可能在点击/重连后丢失, 每轮重设
@@ -708,7 +810,14 @@ def main():
                 sb.wait_for_ready_state_complete()
                 apply_timezone(sb)
                 sb.sleep(5)
-                sb.click('button[type="submit"]') # 点击 Continue with email 按钮
+                try:
+                    sb.click('button[type="submit"]', timeout=20)  # 点击 Continue with email 按钮
+                except Exception:
+                    print("⚠️ 未找到 Continue with email 按钮, 刷新页面重试...")
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                    sb.sleep(3)
+                    sb.click('button[type="submit"]', timeout=20)
                 sb.sleep(15)  # 等待页面加载
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
@@ -732,7 +841,7 @@ def main():
                 else:
                     print("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
-                sb.click('button[type="submit"]') # 点击登录按钮
+                sb.click('button[type="submit"]', timeout=15) # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
                 sb.wait_for_ready_state_complete()
