@@ -200,6 +200,13 @@ if (inp && inp.parentElement) {
     var wr = inp.parentElement.getBoundingClientRect();
     wrapRect = {x: Math.round(wr.x), y: Math.round(wr.y), w: Math.round(wr.width), h: Math.round(wr.height)};
 }
+var cover = '';
+try {
+    if (wrapRect) {
+        var ce = document.elementFromPoint(wrapRect.x + 30, wrapRect.y + wrapRect.h / 2);
+        if (ce) cover = ce.tagName + (ce.id ? '#' + ce.id : '') + (ce.src ? ' src=' + String(ce.src).slice(0, 70) : '') + ' cls=' + String(ce.className || '').slice(0, 50);
+    }
+} catch (err) {}
 var env = {};
 try {
     env.tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -216,7 +223,7 @@ try {
 } catch (e) { env.err = String(e); }
 return {iframe: ifr, iframeSrc: ifrSrc, iframes: allIfr,
         box: box ? [box.offsetWidth, box.offsetHeight, box.innerHTML.length] : null,
-        present: !!inp, wrapRect: wrapRect,
+        present: !!inp, wrapRect: wrapRect, cover: cover,
         token: tok.length, ts: typeof window.turnstile,
         env: env,
         win: [window.screenX, window.screenY, window.outerHeight, window.innerHeight, window.devicePixelRatio]};
@@ -665,7 +672,7 @@ def solve_turnstile(sb, timeout=120, tag="Turnstile", first_wait=FIRST_WAIT,
             st = js(sb, TURNSTILE_STATE_JS, {}) or {}
             print(f"🔎 第 {clicks} 轮状态: present={st.get('present')} iframe={st.get('iframe')} "
                   f"wrap={st.get('wrapRect')} box={st.get('box')} token={st.get('token')} "
-                  f"ts={st.get('ts')} win={st.get('win')} env={st.get('env')}")
+                  f"ts={st.get('ts')} win={st.get('win')} env={st.get('env')} cover={st.get('cover')}")
             cdp_ifr = _cdp_turnstile_iframes(sb)
             if cdp_ifr is not None:
                 print(f"🔎 CDP 穿透 iframe: {cdp_ifr}")
@@ -789,6 +796,19 @@ def main():
         sb_kwargs["chromium_arg"] = chrome_args
 
     with SB(**sb_kwargs) as sb:
+        # 屏蔽 Google 广告/问卷请求 (googleads.g.doubleclick.net 的 zrt_lookup_fy2021
+        # 会在续期弹窗上弹出 "Answer questions..." 全屏问卷, 盖住 Turnstile 导致永远点不到)
+        try:
+            sb.driver.execute_cdp_cmd("Network.enable", {})
+            sb.driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": [
+                "*doubleclick.net*",
+                "*googlesyndication.com*",
+                "*googleadservices.com*",
+                "*adservice.google.com*",
+            ]})
+            print("🚫 已屏蔽 Google 广告/问卷请求, 避免弹窗遮挡 Turnstile")
+        except Exception as e:
+            print(f"⚠️ 设置广告拦截失败(不影响继续运行): {e}")
         try:
             ip = get_current_ip(PROXY_SERVER if IS_PROXY else "")
             print(f"📍 当前出口IP: {ip}")
