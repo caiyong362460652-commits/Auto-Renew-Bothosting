@@ -316,6 +316,13 @@ for (var i = 0; i < ifr.length; i++) {
         return 'big-ad-iframe ' + s.slice(0, 90) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
     }
 }
+var hosts = document.querySelectorAll('div[id^="aswift"], ins.adsbygoogle');
+for (var j = 0; j < hosts.length; j++) {
+    var hr = hosts[j].getBoundingClientRect();
+    if (hr.width >= window.innerWidth * 0.6 && hr.height >= window.innerHeight * 0.6) {
+        return 'big-ad-host ' + (hosts[j].id || hosts[j].tagName) + ' ' + Math.round(hr.width) + 'x' + Math.round(hr.height);
+    }
+}
 return '';
 """
 
@@ -429,7 +436,22 @@ for (var i = 0; i < ifr.length; i++) {
     try { if (ifr[i].closest('[role="dialog"]')) continue; } catch (e) {}
     var r = ifr[i].getBoundingClientRect();
     if (r.width >= window.innerWidth * 0.5 && r.height >= window.innerHeight * 0.5) {
-        ifr[i].remove();
+        // Google AdSense 会把 iframe 放在 div[id="aswift_N_host"] 里; 只删 iframe
+        // 残留的透明宿主 div 会继续盖住页面拦截所有点击, 必须连宿主容器一起删
+        var host = null;
+        try {
+            host = ifr[i].closest('div[id^="aswift"], iframe[id^="aswift"], ins.adsbygoogle');
+        } catch (e) {}
+        if (host) { host.remove(); } else { ifr[i].remove(); }
+        removed++;
+    }
+}
+// 再清一次铺满视口但 iframe 已不在的 aswift 宿主容器
+var hosts = document.querySelectorAll('div[id^="aswift"], ins.adsbygoogle');
+for (var k = 0; k < hosts.length; k++) {
+    var hr = hosts[k].getBoundingClientRect();
+    if (hr.width >= window.innerWidth * 0.5 && hr.height >= window.innerHeight * 0.5) {
+        hosts[k].remove();
         removed++;
     }
 }
