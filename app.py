@@ -1030,32 +1030,101 @@ def main():
                 send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                 return
 
-            # 点击续期按钮
-            print("⏳ 等待续期按钮可用并点击...")
-            time.sleep(5) 
+            # 点击续期按钮: 弹窗里的 "Renew for 4 days" / "续期 4 天"
+            # 注意: Turnstile 通过后按钮要等 React 重新渲染才解除 disabled,
+            # 之前直接 sb.click 会点到仍 disabled 的按钮 -> 无任何效果 -> 到期日不变
+            print("⏳ 等待续期按钮可用...")
+            DIALOG_RENEW_JS = """
+function renewBtn() {
+    var dlg = document.querySelector('div[role="dialog"]');
+    if (!dlg) return null;
+    var bs = dlg.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) {
+        var t = (bs[i].textContent || '').trim();
+        if (/^(Renew for \\d+ days?|续期\\s*\\d+\\s*天)$/.test(t)) return bs[i];
+    }
+    return null;
+}
+var b = renewBtn();
+if (!b) return {found: false};
+var r = b.getBoundingClientRect();
+return {found: true, disabled: !!b.disabled,
+        cx: Math.round(r.left + r.width / 2),
+        cy: Math.round(r.top + r.height / 2),
+        text: (b.textContent || '').trim()};
+"""
+            btn_info = {}
+            for _ in range(40):  # 最多等 30s
+                try:
+                    btn_info = js(sb, DIALOG_RENEW_JS, {}) or {}
+                except Exception:
+                    btn_info = {}
+                if btn_info.get("found") and not btn_info.get("disabled"):
+                    break
+                sb.sleep(0.75)
+            print(f"🔎 续期按钮状态: {btn_info}")
+            if not (btn_info.get("found") and not btn_info.get("disabled")):
+                try:
+                    sb.save_screenshot("renew_btn_not_ready.png")
+                except Exception:
+                    pass
 
             modal_button_clicked = False
-            try:
-                selector = 'div[role="dialog"] button.btn-primary' 
-                sb.click(selector, timeout=8)
-                modal_button_clicked = True
-                print("✅ 已点击续期按钮")
-            except Exception as e:
-                print(f"续期按钮点击失败: {e}")
+            for attempt in range(1, 4):
+                if not (btn_info.get("found") and btn_info.get("disabled") is False):
+                    break
+                try:
+                    drv = getattr(sb, "driver", sb)
+                    if hasattr(drv, "uc_gui_click_x_y"):
+                        drv.uc_gui_click_x_y(btn_info["cx"], btn_info["cy"])
+                    else:
+                        sb.click('div[role="dialog"] button.btn-primary', timeout=5)
+                    modal_button_clicked = True
+                    print(f"✅ 已点击续期按钮 (第 {attempt} 次, 文本={btn_info.get('text')}, "
+                          f"坐标={btn_info.get('cx')},{btn_info.get('cy')})")
+                except Exception as e:
+                    print(f"续期按钮点击失败(第 {attempt} 次): {e}")
+                sb.sleep(3)
+                # 弹窗消失 = 点击已生效
+                try:
+                    still = js(sb, DIALOG_RENEW_JS, {}) or {}
+                except Exception:
+                    still = {}
+                if not still.get("found"):
+                    print("✅ 续期弹窗已关闭")
+                    break
+                print("⚠️ 续期弹窗仍在, 再试一次...")
+                btn_info = still
 
-            sb.sleep(5)
-            sb.refresh()
             print("⏳ 等待新的过期时间...")
-            sb.wait_for_ready_state_complete()
-            sb.sleep(3)
-
-            # 提取新的到期日期和倒计时
-            try:
-                new_page_text = sb.get_page_text() + "\n" + sb.get_page_source()
-            except Exception:
-                new_page_text = sb.get_page_source()
-            new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in)\s+(\d{1,2}:\d{2}:\d{2})", new_page_text)
+            new_expiry = ""
+            new_page_text = ""
+            new_match = None
+            for _ in range(8):  # 最多等 ~50s, 每轮刷新一次页面
+                sb.sleep(6)
+                try:
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                except Exception:
+                    pass
+                sb.sleep(2)
+                # 提取新的到期日期和倒计时
+                try:
+                    new_page_text = sb.get_page_text() + "\n" + sb.get_page_source()
+                except Exception:
+                    new_page_text = sb.get_page_source()
+                cand = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
+                if cand:
+                    new_expiry = cand
+                new_match = re.search(
+                    r"(?:Renewal cooldown|Renew in|续期冷却)\s*(\d{1,2}:\d{2}:\d{2})", new_page_text)
+                if new_match or (new_expiry and new_expiry != current_expiry):
+                    break
+                try:
+                    if is_ad_vignette(sb):
+                        dismiss_blocking_popup(sb, tag="续期后")
+                except Exception:
+                    pass
             if new_match:
                 new_countdown = new_match.group(1)
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
