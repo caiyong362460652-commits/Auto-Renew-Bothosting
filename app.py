@@ -1069,6 +1069,35 @@ return {found: true, disabled: !!b.disabled,
                 except Exception:
                     pass
 
+            # 注入网络记录器: 捕获点击续期按钮后的 fetch/XHR 响应, 便于定位失败原因
+            js(sb, """
+if (!window.__reqlogWrapped) {
+    window.__reqlogWrapped = true;
+    window.__reqlog = [];
+    var of = window.fetch;
+    if (of) {
+        window.fetch = function() {
+            var args = arguments;
+            return of.apply(this, args).then(function(resp) {
+                try {
+                    var c = resp.clone();
+                    c.text().then(function(t) { window.__reqlog.push({u: (args[0] && args[0].url) || String(args[0]), s: resp.status, b: String(t).slice(0, 400)}); });
+                } catch (e) {}
+                return resp;
+            });
+        };
+    }
+    var oo = XMLHttpRequest.prototype.open, os = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; return oo.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function() {
+        var x = this;
+        x.addEventListener('loadend', function() { try { window.__reqlog.push({u: x.__u, s: x.status, b: String(x.responseText || '').slice(0, 400)}); } catch (e) {} });
+        return os.apply(this, arguments);
+    };
+}
+return true;
+""", False)
+
             modal_button_clicked = False
             for attempt in range(1, 4):
                 if not (btn_info.get("found") and btn_info.get("disabled") is False):
@@ -1085,11 +1114,29 @@ return {found: true, disabled: !!b.disabled,
                 except Exception as e:
                     print(f"续期按钮点击失败(第 {attempt} 次): {e}")
                 sb.sleep(3)
+                # 诊断: 点击后的页面状态 (弹窗文本 / toast / 网络响应 / 截图)
+                if attempt == 1:
+                    try:
+                        sb.save_screenshot("renew_after_click.png")
+                    except Exception:
+                        pass
+                try:
+                    diag = js(sb, """
+var dlg = document.querySelector('div[role="dialog"]');
+var toasts = [];
+var els = document.querySelectorAll('[role="status"], [role="alert"], [data-sonner-toast], [class*="toast"]');
+for (var i = 0; i < els.length; i++) { var t = (els[i].innerText || '').trim(); if (t) toasts.push(t.slice(0, 200)); }
+return {dlg: dlg ? (dlg.innerText || '').slice(0, 700) : '', toasts: toasts.slice(0, 6), reqlog: (window.__reqlog || []).slice(-6), url: location.href, bodyTail: (document.body.innerText || '').slice(-400)};
+""", {}) or {}
+                    print(f"🧪 点击后诊断(第 {attempt} 次): {str(diag)[:2000]}")
+                except Exception as e:
+                    print(f"🧪 点击后诊断失败: {e}")
                 # 弹窗消失 = 点击已生效
                 try:
                     still = js(sb, DIALOG_RENEW_JS, {}) or {}
                 except Exception:
                     still = {}
+                print(f"🔎 点击后按钮状态: {still}")
                 if not still.get("found"):
                     print("✅ 续期弹窗已关闭")
                     break
